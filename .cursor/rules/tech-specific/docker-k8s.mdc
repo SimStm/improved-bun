@@ -1,6 +1,6 @@
 ---
-description: "Docker e GitHub Actions do improved-bun: build multi-arch, push Docker Hub, sync README para overview, workflow check-bun-update com digest em .github/bun-base-digest; variáveis de ambiente TZ e DEBIAN_FRONTEND no Dockerfile."
-globs: "Dockerfile,.github/**/*.yml,.github/bun-base-digest"
+description: "Docker e GitHub Actions do improved-bun: build multi-arch, push Docker Hub, sync README para overview, verificação agendada de Bun e yt-dlp com estado em .github/upstream-versions.json; variáveis de ambiente TZ e DEBIAN_FRONTEND no Dockerfile."
+globs: "Dockerfile,.github/**/*.yml,.github/upstream-versions.json"
 alwaysApply: false
 ---
 
@@ -15,8 +15,7 @@ alwaysApply: false
 
 ## Workflows
 
-- `docker-image.yml` — build e push (ver steps no arquivo)
-- `check-bun-update.yml` — compara digest Registry v2 com `.github/bun-base-digest`
+- `docker-image.yml` — a cada 3h compara Bun e yt-dlp com `.github/upstream-versions.json`; se mudou, builda, testa e publica
 
 ## Boas práticas ao editar
 

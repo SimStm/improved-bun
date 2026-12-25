@@ -1,60 +1,198 @@
 name: Docker Image CI
 
+# Um único workflow verifica novidades, builda, testa e publica.
+# O agendamento só builda quando o Bun (digest de oven/bun:latest) ou o yt-dlp (PyPI, incluindo
+# nightly) mudou em relação a .github/upstream-versions.json. Esse arquivo só é gravado depois da
+# publicação, então um build que falhou é tentado de novo na verificação seguinte.
 on:
+  schedule:
+    - cron: '17 */3 * * *'
   push:
     branches: ['main']
   pull_request:
     branches: ['main']
   workflow_dispatch:
 
+concurrency:
+  group: docker-image-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: simstosh/improved-bun
+  STATE_FILE: .github/upstream-versions.json
+  # Só a main publica; PR e branches apenas buildam e testam
+  PUBLISH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+
 jobs:
-  build:
+  check:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      build: ${{ steps.compare.outputs.build }}
+      bun_digest: ${{ steps.upstream.outputs.bun_digest }}
+      ytdlp_version: ${{ steps.upstream.outputs.ytdlp_version }}
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+
+      # Registry HTTP API v2, a mesma fonte do `docker pull`. A API REST do hub.docker.com
+      # pode expor um digest defasado.
+      - name: Resolve upstream versions
+        id: upstream
+        run: |
+          set -euo pipefail
+          TOKEN=$(curl -fsSL --retry 3 "https://auth.docker.io/token?service=registry.docker.io&scope=repository:oven/bun:pull" | jq -r '.token // empty')
+          BUN_DIGEST=$(curl -fsSLI --retry 3 \
+            -H "Authorization: Bearer ${TOKEN}" \
+            -H "Accept: application/vnd.oci.image.index.v1+json" \
+            -H "Accept: application/vnd.docker.distribution.manifest.list.v2+json" \
+            "https://registry-1.docker.io/v2/oven/bun/manifests/latest" \
+            | tr -d '\r' | awk 'tolower($1) == "docker-content-digest:" { print $2 }' | tail -1)
+          YTDLP_VERSION=$(python3 -m pip index versions --pre yt-dlp 2>/dev/null | sed -nE '1s/^yt-dlp \(([^)]+)\).*/\1/p')
+
+          [[ "$BUN_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::Digest de oven/bun:latest inválido: '${BUN_DIGEST}'"; exit 1; }
+          [[ "$YTDLP_VERSION" =~ ^[0-9]+(\.[0-9]+)+(\.dev[0-9]+)?$ ]] || { echo "::error::Versão do yt-dlp inválida: '${YTDLP_VERSION}'"; exit 1; }
+
+          echo "bun_digest=${BUN_DIGEST}" >> "$GITHUB_OUTPUT"
+          echo "ytdlp_version=${YTDLP_VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Compare with last published versions
+        id: compare
+        env:
+          BUN_DIGEST: ${{ steps.upstream.outputs.bun_digest }}
+          YTDLP_VERSION: ${{ steps.upstream.outputs.ytdlp_version }}
+        run: |
+          set -euo pipefail
+          OLD_BUN=$(jq -r '.bunDigest // empty' "$STATE_FILE" 2>/dev/null || true)
+          OLD_YTDLP=$(jq -r '.ytdlpVersion // empty' "$STATE_FILE" 2>/dev/null || true)
+          BUILD=true
+          if [ "$GITHUB_EVENT_NAME" = "schedule" ] && [ "$OLD_BUN" = "$BUN_DIGEST" ] && [ "$OLD_YTDLP" = "$YTDLP_VERSION" ]; then
+            BUILD=false
+          fi
+          echo "build=${BUILD}" >> "$GITHUB_OUTPUT"
+          {
+            echo "| | Publicado | Disponível |"
+            echo "|---|---|---|"
+            echo "| Bun (digest) | ${OLD_BUN:-nenhum} | ${BUN_DIGEST} |"
+            echo "| yt-dlp | ${OLD_YTDLP:-nenhum} | ${YTDLP_VERSION} |"
+            echo ""
+            echo "Build: **${BUILD}**"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      BUN_DIGEST: ${{ needs.check.outputs.bun_digest }}
+      YTDLP_VERSION: ${{ needs.check.outputs.ytdlp_version }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
 
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@v4
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
-      - name: Set build metadata
+      - name: Build test image (amd64)
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          no-cache: true
+          tags: improved-bun:test
+          build-args: |
+            BUN_IMAGE=oven/bun@${{ env.BUN_DIGEST }}
+            YT_DLP_VERSION=${{ env.YTDLP_VERSION }}
+
+      - name: Test image and set tags
         id: meta
         run: |
-          NOW="v$(date +'%Y%m%d.%H%M%S')"
-          echo "now=$NOW" >> $GITHUB_OUTPUT
-          echo "tags=simstosh/improved-bun:latest,simstosh/improved-bun:$NOW" >> $GITHUB_OUTPUT
+          set -euo pipefail
+          run() { docker run --rm improved-bun:test "$@"; }
+
+          BUN_VERSION=$(run bun --version)
+          [[ "$BUN_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Versão do Bun inesperada: '${BUN_VERSION}'"; exit 1; }
+          run ffmpeg -version | head -1
+          run deno --version
+
+          # Sem URL o yt-dlp sai com erro, mas o cabeçalho de debug mostra o que ele detectou.
+          YTDLP_DEBUG=$(run yt-dlp -v 2>&1 || true)
+          echo "$YTDLP_DEBUG"
+          grep -qE 'JS runtimes:.*deno' <<< "$YTDLP_DEBUG" || { echo "::error::O yt-dlp não detectou o Deno (necessário para o YouTube)"; exit 1; }
+          grep -qE 'yt_dlp_ejs' <<< "$YTDLP_DEBUG" || { echo "::error::yt-dlp-ejs ausente (necessário para o YouTube)"; exit 1; }
+
+          DATE_TAG="v$(date -u +'%Y%m%d.%H%M%S')"
+          {
+            echo "bun_version=${BUN_VERSION}"
+            echo "date_tag=${DATE_TAG}"
+            echo "tags<<TAGS"
+            echo "${IMAGE}:latest"
+            echo "${IMAGE}:${BUN_VERSION}"
+            echo "${IMAGE}:${BUN_VERSION%.*}"
+            echo "${IMAGE}:${BUN_VERSION}-ytdlp${YTDLP_VERSION%.dev*}"
+            echo "${IMAGE}:${DATE_TAG}"
+            echo "TAGS"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Login to Docker Hub
-        if: github.event_name != 'pull_request'
-        uses: docker/login-action@v3
+        if: env.PUBLISH == 'true'
+        uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Build and push
-        uses: docker/build-push-action@v6
+      # Sem no-cache: reaproveita as camadas amd64 que acabaram de ser testadas.
+      - name: Build multi-arch and push
+        uses: docker/build-push-action@v7
         with:
           context: .
-          file: Dockerfile
           platforms: linux/amd64,linux/arm64
-          push: ${{ github.event_name != 'pull_request' }}
-          no-cache: true
-          tags: |
-            simstosh/improved-bun:latest
-            simstosh/improved-bun:${{ steps.meta.outputs.now }}
+          push: ${{ env.PUBLISH == 'true' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          build-args: |
+            BUN_IMAGE=oven/bun@${{ env.BUN_DIGEST }}
+            YT_DLP_VERSION=${{ env.YTDLP_VERSION }}
 
-      # Atualiza a descrição / README da página do repositório no Docker Hub (independente do docker push)
+      # O push com GITHUB_TOKEN não dispara outro build. Estes commits também evitam que o GitHub
+      # desative o agendamento, o que ocorre após 60 dias sem atividade em repositório público.
+      - name: Record published versions
+        if: env.PUBLISH == 'true'
+        env:
+          BUN_VERSION: ${{ steps.meta.outputs.bun_version }}
+          DATE_TAG: ${{ steps.meta.outputs.date_tag }}
+        run: |
+          set -euo pipefail
+          git pull --ff-only origin main
+          jq -n --arg bv "$BUN_VERSION" --arg bd "$BUN_DIGEST" --arg yv "$YTDLP_VERSION" --arg tag "$DATE_TAG" \
+            '{bunVersion: $bv, bunDigest: $bd, ytdlpVersion: $yv, imageTag: $tag}' > "$STATE_FILE"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$STATE_FILE"
+          git commit -m "chore: publica ${DATE_TAG} com Bun ${BUN_VERSION} e yt-dlp ${YTDLP_VERSION}"
+          git push origin HEAD:main
+
+      - name: Summary
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: printf 'Tags:\n\n```\n%s\n```\n' "$TAGS" >> "$GITHUB_STEP_SUMMARY"
+
+      # Atualiza a página do repositório no Docker Hub (independente do docker push)
       - name: Sync README to Docker Hub
-        if: github.event_name != 'pull_request'
+        if: env.PUBLISH == 'true'
         uses: peter-evans/dockerhub-description@v5
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-          repository: simstosh/improved-bun
+          repository: ${{ env.IMAGE }}
           readme-filepath: ./README.md
           short-description: Bun+Python+FFmpeg+yt-dlp. Source github.com/SimStm/improved-bun
           enable-url-completion: true

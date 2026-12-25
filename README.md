@@ -46,9 +46,11 @@ The Dockerfile installs **APT** packages (curl, Python 3, FFmpeg, WebP, Cairo/Pa
 | Tag pattern | Meaning |
 |-------------|---------|
 | `simstosh/improved-bun:latest` | Always the **most recent** successful build pushed from `main` |
+| `simstosh/improved-bun:1.5.0`, `:1.5` | Most recent build with that **Bun version** (yt-dlp keeps being refreshed while it is the current Bun) |
+| `simstosh/improved-bun:1.5.0-ytdlp2026.12.22.232701` | Specific **Bun + yt-dlp** combination |
 | `simstosh/improved-bun:vYYYYMMDD.HHMMSS` | **Immutable** build identifier (UTC timestamp from CI), useful to pin deployments |
 
-**Upstream tracking:** The image is built `FROM oven/bun:latest`. When the [official Bun image](https://hub.docker.com/r/oven/bun) publishes a new digest for `latest`, a scheduled workflow can commit an update and trigger a rebuild so this stack stays aligned with the current Bun base.
+**Upstream tracking:** every 3 hours a scheduled workflow checks the digest of [`oven/bun:latest`](https://hub.docker.com/r/oven/bun) and the newest **yt-dlp** on PyPI (nightlies included). If either changed, it builds, tests and publishes a new version with all the tags above. The versions in the current image are in [`.github/upstream-versions.json`](https://github.com/SimStm/improved-bun/blob/main/.github/upstream-versions.json).
 
 **Pinning for reproducibility:**
 
@@ -62,6 +64,7 @@ The Dockerfile installs **APT** packages (curl, Python 3, FFmpeg, WebP, Cairo/Pa
 | **Python 3** + pip | Scripts, tooling, **yt-dlp** |
 | **FFmpeg** | Audio/video processing |
 | **yt-dlp** | Media download (YouTube and others) |
+| **Deno** | JavaScript runtime yt-dlp uses for YouTube (yt-dlp does not support Bun above 1.3.14) |
 | **WebP** (`webpmux`, `cwebp`, `dwebp`) | WebP encode/decode/mux |
 | **Microsoft Core Fonts** | Arial, Times New Roman, Courier, etc. |
 | **Cairo, Pango, librsvg** (+ dev headers) | Raster/vector rendering, text layout |
@@ -69,7 +72,7 @@ The Dockerfile installs **APT** packages (curl, Python 3, FFmpeg, WebP, Cairo/Pa
 ### Pre-installed (summary)
 
 - `python3`, `python3-pip` · `ffmpeg` · `webp` · `build-essential` and Cairo/Pango/JPEG/GIF/Rsvg dev packages · `pkg-config` · `xfonts-utils` · `wget` · `cabextract` · `ca-certificates` · `gnupg` · `libmspack0`
-- **yt-dlp** (pip)
+- **yt-dlp** + **Deno** (pip)
 - **Microsoft Core Fonts** (Debian `ttf-mscorefonts-installer` package)
 
 ### How to use
@@ -107,13 +110,11 @@ docker push simstosh/improved-bun:latest
 | Push to `main` | Multi-arch build, push to Docker Hub, sync this `README.md` to the Hub **Overview** |
 | `pull_request` | Build only (no push) |
 | `workflow_dispatch` | Manual run (push + README sync) |
-| Schedule (every 6h) | Separate workflow checks whether `oven/bun:latest` digest changed; if so, commits `.github/bun-base-digest` and pushes, which triggers the build workflow |
+| Schedule (every 3h) | Builds and publishes only if `oven/bun:latest` or yt-dlp changed |
 
-The digest is read from **`registry-1.docker.io`** (Registry HTTP API v2, same as `docker pull`), via the `Docker-Content-Digest` header—not from the Docker Hub web API, which can return a digest that does not match the live manifest.
+Every build is tested on amd64 (Bun, FFmpeg, Deno, and yt-dlp detecting Deno) before anything is pushed. `.github/upstream-versions.json` is committed only after publishing, so a failed build is retried on the next check.
 
 **Secrets:** `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN` ([PAT](https://docs.docker.com/docker-hub/access-tokens/) with **Read, Write & Delete** for push + README API).
-
-**Optional — `PAT_REPO` (GitHub PAT):** Pushes made with the default `GITHUB_TOKEN` **do not** trigger other workflows (see [GitHub docs](https://docs.github.com/en/actions/security-guides/automatic-token-authentication#using-the-github_token-in-a-workflow)). The check workflow therefore either (a) checks out with `PAT_REPO` so the digest commit’s `push` triggers **Docker Image CI**, or (b) without `PAT_REPO`, runs `gh workflow run` after the push. If builds still don’t start after digest commits, add a **classic PAT** with `repo` scope or a **fine-grained PAT** with **Contents: Read and write** for this repository, as secret `PAT_REPO`.
 
 **Docker Hub README:** After each successful push, [dockerhub-description](https://github.com/peter-evans/dockerhub-description) uploads this file (long text limit ~25 000 chars; short description ~100 chars).
 
@@ -148,9 +149,11 @@ O Dockerfile instala pacotes **APT** (curl, Python 3, FFmpeg, WebP, headers dev 
 | Padrão de tag | Significado |
 |---------------|-------------|
 | `simstosh/improved-bun:latest` | Sempre o build **mais recente** publicado a partir de `main` |
+| `simstosh/improved-bun:1.5.0`, `:1.5` | Build mais recente com aquela **versão do Bun** (o yt-dlp segue sendo atualizado enquanto ela for a versão atual) |
+| `simstosh/improved-bun:1.5.0-ytdlp2026.12.22.232701` | Combinação específica de **Bun + yt-dlp** |
 | `simstosh/improved-bun:vYYYYMMDD.HHMMSS` | Identificador **imutável** do build (timestamp UTC do CI), útil para fixar deploys |
 
-**Rastreamento do upstream:** a imagem usa `FROM oven/bun:latest`. Quando a [imagem oficial do Bun](https://hub.docker.com/r/oven/bun) publica um novo digest para `latest`, um workflow agendado pode atualizar o commit e disparar rebuild para manter a stack alinhada à base atual do Bun.
+**Rastreamento do upstream:** a cada 3 horas um workflow agendado verifica o digest de [`oven/bun:latest`](https://hub.docker.com/r/oven/bun) e o **yt-dlp** mais novo no PyPI (incluindo nightly). Se um dos dois mudou, ele builda, testa e publica uma versão nova com todas as tags acima. As versões da imagem atual ficam em [`.github/upstream-versions.json`](https://github.com/SimStm/improved-bun/blob/main/.github/upstream-versions.json).
 
 **Reprodutibilidade:**
 
@@ -164,6 +167,7 @@ O Dockerfile instala pacotes **APT** (curl, Python 3, FFmpeg, WebP, headers dev 
 | **Python 3** + pip | Scripts, ferramentas, **yt-dlp** |
 | **FFmpeg** | Processamento de áudio/vídeo |
 | **yt-dlp** | Download de mídia (YouTube e outros) |
+| **Deno** | Runtime JavaScript que o yt-dlp usa no YouTube (ele não dá suporte ao Bun acima da 1.3.14) |
 | **WebP** (`webpmux`, `cwebp`, `dwebp`) | Codificar/decodificar/mux WebP |
 | **Fontes Microsoft Core** | Arial, Times New Roman, Courier, etc. |
 | **Cairo, Pango, librsvg** (+ headers dev) | Renderização raster/vetorial, texto |
@@ -171,7 +175,7 @@ O Dockerfile instala pacotes **APT** (curl, Python 3, FFmpeg, WebP, headers dev 
 ### Conteúdo pré-instalado (resumo)
 
 - `python3`, `python3-pip` · `ffmpeg` · `webp` · `build-essential` e pacotes dev Cairo/Pango/JPEG/GIF/Rsvg · `pkg-config` · `xfonts-utils` · `wget` · `cabextract` · `ca-certificates` · `gnupg` · `libmspack0`
-- **yt-dlp** (pip)
+- **yt-dlp** + **Deno** (pip)
 - **Fontes Microsoft Core** (pacote Debian `ttf-mscorefonts-installer`)
 
 ### Como usar
@@ -209,12 +213,10 @@ docker push simstosh/improved-bun:latest
 | Push em `main` | Build multi-arch, push para Docker Hub, sincroniza este `README.md` na aba **Overview** |
 | `pull_request` | Apenas build (sem push) |
 | `workflow_dispatch` | Execução manual (push + sync do README) |
-| Agendamento (a cada 6h) | Outro workflow verifica se o digest de `oven/bun:latest` mudou; em caso positivo, faz commit em `.github/bun-base-digest` e push, disparando o workflow de build |
+| Agendamento (a cada 3h) | Builda e publica só se `oven/bun:latest` ou o yt-dlp mudou |
 
-O digest é obtido em **`registry-1.docker.io`** (API Registry v2, a mesma do `docker pull`), pelo header `Docker-Content-Digest`—não pela API REST do Docker Hub, que pode expor digest defasado em relação ao manifest real.
+Todo build é testado em amd64 (Bun, FFmpeg, Deno e o yt-dlp detectando o Deno) antes de qualquer push. O `.github/upstream-versions.json` só é commitado depois da publicação, então um build que falhou é tentado de novo na verificação seguinte.
 
 **Secrets:** `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN` ([PAT](https://docs.docker.com/docker-hub/access-tokens/) com **Read, Write & Delete** para push + API do README).
-
-**Opcional — `PAT_REPO` (PAT do GitHub):** commits feitos só com `GITHUB_TOKEN` **não** disparam outros workflows (veja [documentação do GitHub](https://docs.github.com/en/actions/security-guides/automatic-token-authentication#using-the-github_token-in-a-workflow)). O workflow de check usa `PAT_REPO` no checkout para que o `push` do digest dispare o **Docker Image CI**, ou, sem `PAT_REPO`, roda `gh workflow run` depois do push. Se a imagem ainda não for gerada após commits de digest, crie um **PAT clássico** com escopo `repo` ou um **fine-grained** com **Contents: Read and write** neste repositório, como secret `PAT_REPO`.
 
 **README no Docker Hub:** após cada push bem-sucedido, [dockerhub-description](https://github.com/peter-evans/dockerhub-description) envia este arquivo (texto longo ~25 000 caracteres; descrição curta ~100 caracteres).

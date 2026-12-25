@@ -10,7 +10,7 @@ alwaysApply: true
 
 - **Nome:** improved-bun (imagem publicada como `simstosh/improved-bun` no Docker Hub, conforme README)
 - **Tipo:** Artefato de infraestrutura — **imagem Docker**, não aplicação Bun versionada aqui
-- **Base:** `FROM oven/bun:latest` (tracking do canal latest; digest monitorado por workflow)
+- **Base:** `FROM oven/bun:latest` (o CI fixa o digest exato via `BUN_IMAGE`)
 - **Usuário runtime:** `app` (UID 1000, grupos `audio`, `video`), WORKDIR `/app`, shell padrão bash
 
 ## Conteúdo do repositório
@@ -19,9 +19,8 @@ alwaysApply: true
 |------|--------|
 | `Dockerfile` | Camada Debian: APT (ffmpeg, python3, webp, cairo, pango, rsvg, build tools, fontes…), pip `yt-dlp`, usuário não-root |
 | `README.md` | Documentação longa (EN/PT), badges, tags `latest` e `vYYYYMMDD.HHMMSS` |
-| `.github/workflows/docker-image.yml` | Build multi-arch e push |
-| `.github/workflows/check-bun-update.yml` | Verifica digest do `oven/bun:latest` e dispara atualização |
-| `.github/bun-base-digest` | Arquivo de estado do digest rastreado |
+| `.github/workflows/docker-image.yml` | Verifica Bun e yt-dlp a cada 3h; builda, testa e publica multi-arch |
+| `.github/upstream-versions.json` | Digest do Bun e versão do yt-dlp da última imagem publicada (gravado pelo CI) |
 
 ## Consumidores típicos
 

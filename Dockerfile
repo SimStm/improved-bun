@@ -1,4 +1,7 @@
-FROM oven/bun:1.3.14 AS install
+# O CI passa o digest exato de oven/bun:latest e a versão exata do yt-dlp (ver .github/workflows/docker-image.yml).
+# Para fixar o Bun num build próprio: --build-arg BUN_IMAGE=oven/bun:1.5.0
+ARG BUN_IMAGE=oven/bun:latest
+FROM ${BUN_IMAGE} AS install
 ENV HOME=/app
 WORKDIR /app
 
@@ -32,7 +35,10 @@ RUN apt-get install -y --no-install-recommends \
 RUN wget http://ftp.de.debian.org/debian/pool/contrib/m/msttcorefonts/ttf-mscorefonts-installer_3.8_all.deb \
     && dpkg -i ttf-mscorefonts-installer_3.8_all.deb
 
-RUN pip3 install --break-system-packages --no-cache-dir --pre yt-dlp[default,curl-cffi]
+# O Deno resolve os desafios de JavaScript do YouTube. O yt-dlp só dá suporte ao Bun até a 1.3.14
+# (https://github.com/yt-dlp/yt-dlp/issues/16766), então sem o Deno um Bun mais novo quebraria o YouTube.
+ARG YT_DLP_VERSION=
+RUN pip3 install --break-system-packages --no-cache-dir --pre "yt-dlp[default,curl-cffi,deno]${YT_DLP_VERSION:+==${YT_DLP_VERSION}}"
 
 
 RUN apt-get clean && rm -rf /var/lib/apt/lists/*
